@@ -74,9 +74,12 @@ def render(source, *,
     # key of zero length, so it doesn't break the rest of the
     # process.
     pages = []
+    redirection_page_map = []
     if source.exists('{ID}.content'):
         with source.open('{ID}.content', 'r') as f:
-            pages = json.load(f).get('pages', [])
+            content = json.load(f)
+            pages = content.get('pages', [])
+            redirection_page_map = content.get('redirectionPageMap', [])
 
     # Render each page as a pdf
     tmpfh = tempfile.TemporaryFile()
@@ -125,14 +128,24 @@ def render(source, *,
         OCGs=PdfArray(),
         D=PdfDict(Order=PdfArray()))
 
-    for i in range(0, len(basepdfr.pages)):
-        basepage = basepdfr.pages[i]
+    output_pages = []
+    total_pages = len(rmpdfr.pages) if uses_base_pdf else len(basepdfr.pages)
+    for i in range(0, total_pages):
+        base_page_index = i
+        if redirection_page_map and i < len(redirection_page_map):
+            base_page_index = redirection_page_map[i]
+        has_base_page = uses_base_pdf and base_page_index is not None and base_page_index >= 0
+
+        if has_base_page:
+            basepage = basepdfr.pages[base_page_index]
+        else:
+            basepage = None
         rmpage = rmpdfr.pages[i]
 
         # Apply OCGs
         apply_ocg = False #TODO configurable? bool(int(QSettings().value(
             #'pane/notebooks/export_pdf_ocg')))
-        if apply_ocg:
+        if apply_ocg and has_base_page:
             ocgorderinner = do_apply_ocg(basepage, rmpage, i, uses_base_pdf, ocgprop, annotations)
         else:
             ocgorderinner = None
@@ -145,8 +158,11 @@ def render(source, *,
         # If this is a normal notebook with highlighting,
         # just add the annotations and forget about the rest,
         # which are page geometry transformations.
-        if uses_base_pdf:
+        if has_base_page:
             merge_pages(basepage, rmpage, i in changed_pages, expand_pages)
+            output_pages.append(basepage)
+        else:
+            output_pages.append(rmpage)
 
         progress_cb(((i + 1) / rmpdfr.numPages * 50) + 50)
 
@@ -164,10 +180,11 @@ def render(source, *,
     stream = tempfile.SpooledTemporaryFile(SPOOL_MAX)
     pdfw = PdfWriter(stream)
     if not only_annotated:
-        # We are writing out everything, so we can take this shortcut:
-        pdfw.write(trailer=basepdfr)
+        for page in output_pages:
+            pdfw.addpage(page)
+        pdfw.write()
     else:
-        for i, page in enumerate(basepdfr.pages):
+        for i, page in enumerate(output_pages):
             if i in changed_pages:
                 pdfw.addpage(page)
         pdfw.write()
